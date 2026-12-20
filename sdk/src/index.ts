@@ -18,6 +18,7 @@ const sourceSchema = z.object({
   content: z.string(),
   metadata: metadata.default({}),
   provided_by: z.string(),
+  created_at: z.string().nullish(),
 });
 const sourcesSchema = z.object({
   items: z
@@ -49,20 +50,31 @@ const operationSchema = z.looseObject({
     })
     .optional(),
 });
+export type FactType = "world" | "experience" | "observation";
 const capabilitiesSchema = z.object({
   protocol_version: z.string(),
   resource_id: z.string(),
   provider: z.string(),
+  local_control_plane_bank: z.string().optional(),
   capabilities: z.looseObject({
     write_modes: z.array(z.enum(["infer", "verbatim"])),
     read_source: z.string().optional(),
     delete_source: z.string().optional(),
   }),
 });
+const entrySchema = z.object({
+  fact_type: z.string().nullish(),
+  id: z.string(),
+  text: z.string(),
+  updated_at: z.string(),
+  source_ids: z.array(z.string()),
+});
 const searchSchema = z.object({
   items: z
     .array(
       z.looseObject({
+        fact_type: z.string().nullish(),
+        id: z.string().optional(),
         text: z.string(),
         source_ids: z.array(z.string()).default([]),
         metadata: metadata.nullish(),
@@ -186,6 +198,44 @@ export class MemoryGatewayClient {
   sources() {
     return this.transport.request(sourcesSchema, "GET", this.path("sources"));
   }
+  catalog(query = "", cursor?: string, limit = 50) {
+    return this.transport.request(
+      z.object({
+        items: z.array(
+          z.object({
+            source_id: z.string(),
+            created_at: z.string(),
+            heading: z.string(),
+            excerpt: z.string(),
+          }),
+        ),
+        next_cursor: z.string().nullable(),
+        limited: z.boolean(),
+      }),
+      "POST",
+      this.path("source-catalog"),
+      { query, cursor, limit },
+    );
+  }
+  entries(query = "", cursor?: string, limit = 50, factType?: FactType) {
+    return this.transport.request(
+      z.object({
+        items: z.array(entrySchema),
+        next_cursor: z.string().nullable(),
+        limited: z.boolean(),
+      }),
+      "POST",
+      this.path("entry-catalog"),
+      { query, cursor, limit, fact_type: factType },
+    );
+  }
+  entry(id: string) {
+    return this.transport.request(
+      entrySchema,
+      "GET",
+      this.path(`entries/${segment(id)}`),
+    );
+  }
   source(id: string) {
     return this.transport.request(
       sourceSchema,
@@ -208,8 +258,9 @@ export class MemoryGatewayClient {
       this.path(`operations/${segment(id)}`, this.config.protocol),
     );
   }
-  search(query: string, limit = 5) {
+  search(query: string, limit = 5, factType?: FactType) {
     return this.transport.request(searchSchema, "POST", this.path("search"), {
+      fact_type: factType,
       query,
       limit,
     });

@@ -33,7 +33,11 @@ class HTTPProvider:
 
 
 class HindsightProvider(HTTPProvider):
-    capabilities = {"write_modes": ["infer"], "search": True, "read_source": "native", "delete_source": "source_and_derivatives", "operations": "native", "reflect": False}
+    def __init__(self, config):
+        super().__init__(config)
+        self.local_control_plane = config.get("hutian_local_control_plane") is True
+
+    capabilities = {"write_modes": ["infer"], "search": True, "read_source": "native", "delete_source": "source_and_derivatives", "operations": "native", "reflect": False, "browse_entries": True, "filter_fact_type": True}
 
     def bank(self, namespace):
         return "/v1/default/banks/" + quote(namespace, safe="")
@@ -50,19 +54,19 @@ class HindsightProvider(HTTPProvider):
     async def operation(self, namespace, operation_id):
         return await self.request("GET", self.bank(namespace) + "/operations/" + quote(operation_id, safe=""), missing=True)
 
-    async def search(self, namespace, query, limit):
-        raw = await self.request("POST", self.bank(namespace) + "/memories/recall", {"query": query, "max_tokens": 4000, "budget": "low", "include": {"source_facts": {"max_tokens": 4000}}})
+    async def search(self, namespace, query, limit, fact_type=None):
+        raw = await self.request("POST", self.bank(namespace) + "/memories/recall", {**({"types": [fact_type]} if fact_type else {}), "query": query, "max_tokens": 4000, "budget": "low", "include": {"source_facts": {"max_tokens": 4000}}})
         items = []
         for row in raw.get("results", [])[:limit]:
             source_ids = [row["document_id"]] if row.get("document_id") else list(dict.fromkeys(
                 raw.get("source_facts", {}).get(f, {}).get("document_id") for f in row.get("source_fact_ids", []) if raw.get("source_facts", {}).get(f, {}).get("document_id")))
-            items.append({"id": str(row.get("id", "")), "text": row.get("text", ""), "source_ids": source_ids,
+            items.append({"fact_type": row.get("type"), "id": str(row.get("id", "")), "text": row.get("text", ""), "source_ids": source_ids,
                           "metadata": row.get("metadata", {}), "score": row.get("score"), "score_kind": "provider_native"})
         return items
 
     async def source(self, namespace, source_id):
         raw = await self.request("GET", self.bank(namespace) + "/documents/" + quote(source_id, safe=""))
-        return {"source_id": source_id, "content": raw.get("original_text"), "metadata": raw.get("document_metadata", {}), "provided_by": "backend"}
+        return {"source_id": source_id, "content": raw.get("original_text"), "created_at": raw.get("created_at"), "metadata": raw.get("document_metadata", {}), "provided_by": "backend"}
 
     async def sources(self, namespace):
         raw = await self.request("GET", self.bank(namespace) + "/documents?limit=100")
@@ -78,7 +82,7 @@ class HindsightProvider(HTTPProvider):
 
 class Mem0Provider(HTTPProvider):
     """Mem0 Platform REST dialect. OSS servers require their own declared dialect."""
-    capabilities = {"write_modes": ["infer", "verbatim"], "search": True, "read_source": "gateway", "delete_source": "tracked_entries", "operations": "native", "reflect": False}
+    capabilities = {"write_modes": ["infer", "verbatim"], "search": True, "read_source": "gateway", "delete_source": "tracked_entries", "operations": "native", "reflect": False, "browse_entries": False}
 
     async def write(self, namespace, data):
         return await self.request("POST", "/v1/memories/", {"messages": [{"role": "user", "content": data["content"]}],
@@ -112,7 +116,7 @@ class Mem0Provider(HTTPProvider):
 
 class FilesProvider:
     """Explicitly managed, verbatim notes. Simple lexical retrieval; no inferred memory claims."""
-    capabilities = {"write_modes": ["verbatim"], "search": True, "read_source": "native", "delete_source": "source_only", "operations": "synchronous", "reflect": False}
+    capabilities = {"write_modes": ["verbatim"], "search": True, "read_source": "native", "delete_source": "source_only", "operations": "synchronous", "reflect": False, "browse_entries": True}
 
     def __init__(self, config: dict):
         self.root = Path(config["path"]).resolve()
@@ -148,7 +152,7 @@ class FilesProvider:
         if not path.exists():
             raise AccessDenied(404, "Source not found")
         row = json.loads(path.read_text())
-        return {"source_id": source_id, "content": row["content"], "metadata": row["metadata"], "provided_by": "backend"}
+        return {"source_id": source_id, "content": row["content"], "created_at": row.get("saved_at"), "metadata": row["metadata"], "provided_by": "backend"}
 
     async def delete(self, namespace, source_id):
         self.path(namespace, source_id).unlink(missing_ok=True)

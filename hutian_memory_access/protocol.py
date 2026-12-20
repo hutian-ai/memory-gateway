@@ -17,6 +17,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .policy import AccessDenied
 from .providers import PROVIDERS, HindsightProvider, Mem0Provider
+from .catalog import CatalogQuery, source_catalog
+from .entries import EntryQuery, FactType, entry_catalog, read_entry
 
 
 class Write(BaseModel):
@@ -31,6 +33,7 @@ class Write(BaseModel):
 
 
 class Search(BaseModel):
+    fact_type: FactType | None = None
     model_config = ConfigDict(extra="forbid")
     query: str = Field(min_length=1, max_length=2000)
     limit: int = Field(default=10, ge=1, le=50)
@@ -75,8 +78,9 @@ class Gateway:
         return credential, resource, provider, kind
 
     def capabilities(self, token, resource_id):
-        _, _, provider, kind = self.resource(token, resource_id, "read")
-        return {"protocol_version": "memory-access/1", "resource_id": resource_id, "provider": kind, "capabilities": provider.capabilities}
+        _, resource, provider, kind = self.resource(token, resource_id, "read")
+        native = {"local_control_plane_bank": resource.bank_id} if kind == "hindsight" and provider.local_control_plane else {}
+        return {**native, "protocol_version": "memory-access/1", "resource_id": resource_id, "provider": kind, "capabilities": provider.capabilities}
 
     @staticmethod
     async def backend(operation):
@@ -165,7 +169,10 @@ class Gateway:
 
     async def search(self, token, resource_id, value: Search):
         _, resource, provider, kind = self.resource(token, resource_id, "read")
-        items = await self.backend(provider.search(resource.bank_id, value.query, value.limit))
+        if value.fact_type and kind != "hindsight":
+            raise AccessDenied(422, "Memory type filtering is unavailable for this connection")
+        options = {"fact_type": value.fact_type} if value.fact_type else {}
+        items = await self.backend(provider.search(resource.bank_id, value.query, value.limit, **options))
         # No cross-provider score blending; rank is local to the selected resource.
         return {"resource_id": resource_id, "provider": kind, "items": [{**item, "resource_id": resource_id, "rank": i + 1} for i, item in enumerate(items)]}
 
@@ -187,7 +194,7 @@ class Gateway:
         if not row:
             raise AccessDenied(404, "No submitted source in this resource")
         payload = json.loads(row["payload"])
-        return {"source_id": source_id, "content": payload["content"], "metadata": payload["metadata"], "provided_by": "gateway"}
+        return {"source_id": source_id, "content": payload["content"], "created_at": payload.get("saved_at"), "metadata": payload["metadata"], "provided_by": "gateway"}
 
     async def delete(self, token, resource_id, source_id):
         async with self.locks.setdefault(resource_id, asyncio.Lock()):
@@ -262,6 +269,18 @@ def mount_protocol(app, mcp, store, token_dependency, mcp_token):
     @app.get("/v2/resources/{resource_id}/sources")
     async def sources(resource_id: str, raw_token: str = Depends(token_dependency)):
         return await gateway.sources(raw_token, resource_id)
+
+    @app.post("/v2/resources/{resource_id}/entry-catalog")
+    async def entries(resource_id: str, value: EntryQuery, raw_token: str = Depends(token_dependency)):
+        return await entry_catalog(gateway, raw_token, resource_id, value)
+
+    @app.get("/v2/resources/{resource_id}/entries/{memory_id}")
+    async def entry(resource_id: str, memory_id: str, raw_token: str = Depends(token_dependency)):
+        return await read_entry(gateway, raw_token, resource_id, memory_id)
+
+    @app.post("/v2/resources/{resource_id}/source-catalog")
+    async def catalog(resource_id: str, value: CatalogQuery, raw_token: str = Depends(token_dependency)):
+        return await source_catalog(gateway, raw_token, resource_id, value)
 
     @app.delete("/v2/resources/{resource_id}/sources/{source_id}")
     async def delete(resource_id: str, source_id: str, raw_token: str = Depends(token_dependency)):

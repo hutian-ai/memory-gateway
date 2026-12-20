@@ -58,3 +58,11 @@ OpenAPI at `/docs` and the MCP tool schemas provide executable request definitio
 ## Host provisioning extension
 
 Optional `PUT /admin/v1/resources/{resource_id}` uses a separately configured host token, not a resource credential. The server fixes allowed resource IDs and their connection/namespace mapping. It returns a scoped client configuration after atomically persisting the grant. Repeated identical requests yield the same credential; revocation or changed bindings require explicit operator handling. No provider URL, model setting, filesystem path or permission expansion is accepted from the caller. This endpoint is separate from the ordinary memory protocol and is not exposed as an Agent MCP tool.
+
+## Native entry browsing (2026-11-17)
+
+`capabilities.browse_entries` explicitly advertises native entry browsing. `POST /v2/resources/{resource_id}/entry-catalog` accepts the same `{query, cursor?, limit}` shape as source-catalog, and returns `{items, next_cursor, limited}`. Each entry has `id`, `text`, `updated_at`, and direct `source_ids`. `GET /v2/resources/{resource_id}/entries/{memory_id}` reads an entry and resolves its source document IDs on demand within the same authorized resource. Both require the existing read grant.
+
+Hindsight lists native valid entries ordered on updated_at, consuming timestamp ties before returning the keyset cursor; only rows with this native timestamp participate. Files exposes actual verbatim notes. Mem0 adapters currently advertise false and return an explicit unsupported response, while search and source reading remain available. Source archives are never substituted for inferred entries. Missing timestamps are empty, not fabricated. The catalog is a live view, not a transactional snapshot across pages; refresh after concurrent edits. Existing v1 and write/operation semantics are unchanged.
+
+Hindsight advertises `filter_fact_type` on supported connections. The optional `fact_type` parameter on entry-catalog and search accepts `world`, `experience`, or `observation`. Items can carry the native `fact_type`; providers that do not publish types omit it. An explicitly configured local Hindsight control plane can expose its mapped bank ID to a scoped capability reader. Host applications decide whether to present operator navigation.
