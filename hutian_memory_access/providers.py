@@ -5,6 +5,7 @@ import hashlib
 import json
 import asyncio
 import os
+import re
 from pathlib import Path
 from urllib.parse import quote
 
@@ -41,6 +42,30 @@ class HindsightProvider(HTTPProvider):
 
     def bank(self, namespace):
         return "/v1/default/banks/" + quote(namespace, safe="")
+
+    async def ensure_display_name(self, namespace: str, name: str):
+        path = self.bank(namespace) + "/aliases"
+        # Hindsight resolves an alias as another address for the bank. Keep
+        # generated aliases outside the gateway's ASCII bank ID alphabet.
+        base = re.sub(r"[/\\?#%\x00-\x1f\x7f-\x9f]", "_", name.strip())
+        suffix = hashlib.sha256(namespace.encode()).hexdigest()
+        for tail in ("", "_" + suffix[:8], "_" + suffix[:16]):
+            current = await self.request("GET", path)
+            if current["bank_id"] != namespace:
+                raise AccessDenied(409, "Unexpected canonical bank")
+            if current["aliases"]:
+                return  # Preserve operator choices, including non-primary aliases.
+            # Leave room for an optional @ within the 192-byte UTF-8 limit.
+            label = base.encode()[:191 - len(tail)].decode("utf-8", "ignore") + tail
+            if label.startswith("_") or re.fullmatch(r"[A-Za-z0-9_.:-]*", label):
+                label = "@" + label
+            try:
+                await self.request("POST", path, {"alias": label, "primary": True})
+                return
+            except AccessDenied as error:
+                if error.status != 409:
+                    raise
+        raise AccessDenied(409, "No available bank alias")
 
     async def before_write(self, namespace):
         for status in ("pending", "processing"):

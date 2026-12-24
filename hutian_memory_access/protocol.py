@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import asyncio
@@ -44,6 +45,7 @@ class Gateway:
         self.store = store
         self.state = Path(os.environ.get("MEMORY_ACCESS_STATE", "/run/memory-state"))
         self.locks: dict[str, asyncio.Lock] = {}
+        self.named_banks: set[tuple[str, str]] = set()
 
     @contextmanager
     def database(self):
@@ -135,6 +137,16 @@ class Gateway:
         with self.database() as db:
             db.execute("UPDATE operations SET native_id=?,status=?,result=? WHERE resource=? AND id=?", (native_id, status, json.dumps(result), resource_id, str(value.operation_id)))
             db.execute("INSERT INTO sources VALUES(?,?,?,?) ON CONFLICT(resource,id) DO UPDATE SET payload=excluded.payload,native_ids=excluded.native_ids", (resource_id, value.source_id, json.dumps(payload), json.dumps(result["memory_ids"])))
+        # Retain creates the bank. Naming must never invalidate its durable receipt.
+        bank = (resource.connection_id, resource.bank_id)
+        if (resource.display_name and isinstance(provider, HindsightProvider)
+                and provider.local_control_plane and bank not in self.named_banks):
+            try:
+                async with asyncio.timeout(2):
+                    await provider.ensure_display_name(resource.bank_id, resource.display_name)
+                self.named_banks.add(bank)
+            except Exception:
+                logging.warning("Bank label not confirmed; will check on a later write")
         return {"operation_id": str(value.operation_id), "status": status, "resource_id": resource_id, "source_id": value.source_id, "result": result}
 
     @staticmethod

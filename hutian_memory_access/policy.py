@@ -14,6 +14,7 @@ class Resource(BaseModel):
     bank_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
     connection_id: str = Field(default="hindsight", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
     description: str = ""
+    display_name: str | None = Field(default=None, max_length=255, exclude_if=lambda v: v is None)
 
 
 class Credential(BaseModel):

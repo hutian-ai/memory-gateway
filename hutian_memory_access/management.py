@@ -9,7 +9,7 @@ import os
 import re
 from pathlib import Path
 
-from fastapi import Depends
+from fastapi import Body, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from .admin import atomic_json
 from .policy import AccessDenied, Policy
@@ -19,7 +19,8 @@ def mount_management(app, store):
     bearer = HTTPBearer(auto_error=False)
 
     @app.put("/admin/v1/resources/{resource_id}")
-    def provision(resource_id: str, credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    def provision(resource_id: str, credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+                  display_name: str | None = Body(default=None, embed=True, max_length=255)):
         config_path = os.environ.get("MEMORY_ADMIN_CONFIG")
         if not config_path:
             raise AccessDenied(404, "Host provisioning is not enabled")
@@ -55,6 +56,8 @@ def mount_management(app, store):
             if existing and existing != credential:
                 raise AccessDenied(409, "Existing host credential was changed or revoked; operator action is required")
             if not current:
+                if display_name and display_name.strip():
+                    binding["display_name"] = display_name.strip()
                 policy["resources"][resource_id] = binding
             policy["credentials"][token_hash] = credential
             try:

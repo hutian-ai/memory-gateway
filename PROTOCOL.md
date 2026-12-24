@@ -59,6 +59,8 @@ OpenAPI at `/docs` and the MCP tool schemas provide executable request definitio
 
 Optional `PUT /admin/v1/resources/{resource_id}` uses a separately configured host token, not a resource credential. The server fixes allowed resource IDs and their connection/namespace mapping. It returns a scoped client configuration after atomically persisting the grant. Repeated identical requests yield the same credential; revocation or changed bindings require explicit operator handling. No provider URL, model setting, filesystem path or permission expansion is accepted from the caller. This endpoint is separate from the ordinary memory protocol and is not exposed as an Agent MCP tool.
 
+On first provisioning the host may include a JSON `display_name` of up to 255 characters. For connections with `hutian_local_control_plane` enabled, the gateway requests a primary Hindsight alias after recording the first v2 write receipt. Existing aliases are preserved. A name that could serve as a gateway bank ID gets an `@` prefix, and a collision gets a stable suffix. The gateway always addresses the canonical bank ID. If naming fails, a later write can retry the label independently of the original memory operation.
+
 ## Native entry browsing (2026-11-17)
 
 `capabilities.browse_entries` explicitly advertises native entry browsing. `POST /v2/resources/{resource_id}/entry-catalog` accepts the same `{query, cursor?, limit}` shape as source-catalog, and returns `{items, next_cursor, limited}`. Each entry has `id`, `text`, `updated_at`, and direct `source_ids`. `GET /v2/resources/{resource_id}/entries/{memory_id}` reads an entry and resolves its source document IDs on demand within the same authorized resource. Both require the existing read grant.
