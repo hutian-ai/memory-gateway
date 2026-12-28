@@ -1,4 +1,4 @@
-"""Opt-in native operations for a single verbatim Hindsight resource."""
+"""Opt-in native operations for explicitly paired verbatim Hindsight resources."""
 import asyncio
 import hashlib
 import json
@@ -28,11 +28,35 @@ class Curation(BaseModel):
     answer: dict | None = None
 
 
+def _bindings():
+    raw = os.getenv("MEMORY_CURATION_BINDINGS")
+    if raw is None:
+        resource, bank = os.getenv("MEMORY_CURATION_RESOURCE"), os.getenv("MEMORY_CURATION_BANK")
+        return {resource: bank} if resource and bank else {}
+    # A list preserves duplicate keys so that ambiguous assignments fail closed.
+    try:
+        pairs = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(pairs, list):
+        return {}
+    selected, banks = {}, set()
+    for pair in pairs:
+        if (not isinstance(pair, list) or len(pair) != 2 or
+                not all(isinstance(x, str) and x and x == x.strip() for x in pair)):
+            return {}
+        resource, bank = pair
+        if resource in selected or bank in banks:
+            return {}
+        selected[resource] = bank
+        banks.add(bank)
+    return selected
+
+
 def enabled(resource_id, resource, provider, kind):
     return (kind == "hindsight" and provider.local_control_plane
             and provider.capabilities["write_modes"] == ["verbatim"]
-            and resource_id == os.getenv("MEMORY_CURATION_RESOURCE")
-            and resource.bank_id == os.getenv("MEMORY_CURATION_BANK"))
+            and bool(resource.bank_id) and _bindings().get(resource_id) == resource.bank_id)
 
 
 async def state(provider, bank, resource_id):

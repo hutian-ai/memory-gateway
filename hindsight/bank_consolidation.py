@@ -1,11 +1,12 @@
 """HTTP extension for Hindsight 1.4.1. Run on a single API worker.
 
-Only the explicitly bound bank may request manual consolidation. The caller
+Only explicitly bound banks may request manual consolidation. The caller
 answers native model requests on its paired device. No inference endpoint,
 device credentials or changed defaults are installed on the shared engine.
 """
 import asyncio
 import hmac
+import json
 import os
 from copy import copy
 from types import SimpleNamespace
@@ -84,21 +85,30 @@ class BankJob:
 class BankConsolidation(HttpExtension):
     def get_router(self, memory):
         router = APIRouter()
-        bank = self.config.get("bank")
+        raw = os.getenv("HINDSIGHT_API_HTTP_BANKS")
+        if raw is None:
+            selected = [self.config["bank"]] if self.config.get("bank") else []
+        else:
+            selected = json.loads(raw)
+        if (not isinstance(selected, list) or
+                not all(isinstance(b, str) and b and b == b.strip() for b in selected) or
+                len(set(selected)) != len(selected)):
+            raise ValueError("Invalid consolidation bank list")
+        banks = frozenset(selected)
         key = os.getenv("HINDSIGHT_API_TENANT_API_KEY")
-        current = None
+        jobs: dict[str, BankJob] = {}
 
         @router.post("/consolidation/{bank_id}")
         async def advance(bank_id: str, body: Step, authorization: str = Header(default="")):
-            nonlocal current
-            if not bank or bank_id != bank or not key or not hmac.compare_digest(
+            if bank_id not in banks or not key or not hmac.compare_digest(
                 authorization.encode(), ("Bearer " + key).encode()
             ):
                 raise HTTPException(403)
+            current = jobs.get(bank_id)
             if body.step is None and body.answer is None:
                 if current and not current.task.done():
                     raise HTTPException(409)
-                current = BankJob(memory, bank, key)
+                current = jobs[bank_id] = BankJob(memory, bank_id, key)
             else:
                 reply = current.pending.get(body.step) if current else None
                 if reply is None or reply.done() or body.answer is None:
@@ -110,6 +120,9 @@ class BankConsolidation(HttpExtension):
             except TimeoutError:
                 job.task.cancel()
                 raise HTTPException(504) from None
+            finally:
+                if job.task.done() and jobs.get(bank_id) is job:
+                    del jobs[bank_id]
             if "error" in result:
                 raise HTTPException(503, result["error"])
             return result
