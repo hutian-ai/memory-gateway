@@ -1,4 +1,13 @@
 import { z } from "zod";
+import { boundCuration, type CurationRoleScope } from "./curation.js";
+export {
+  curationGroup,
+  curationResult,
+  curationRevision,
+  type CurationContinuation,
+  type CurationRoleScope,
+  type CurationState,
+} from "./curation.js";
 
 export const clientConfig = z.object({
   url: z.url(),
@@ -56,8 +65,12 @@ const capabilitiesSchema = z.object({
   resource_id: z.string(),
   provider: z.string(),
   local_control_plane_bank: z.string().optional(),
+  native_curation: z.boolean().optional(),
   capabilities: z.looseObject({
     write_modes: z.array(z.enum(["infer", "verbatim"])),
+    manual_write_mode: z.enum(["infer", "verbatim"]).optional(),
+    browse_entries: z.boolean().optional(),
+    filter_fact_type: z.boolean().optional(),
     read_source: z.string().optional(),
     delete_source: z.string().optional(),
   }),
@@ -194,6 +207,22 @@ export class MemoryGatewayClient {
   }
   private path(suffix: string, protocol: "v1" | "v2" = "v2") {
     return `/${protocol}/resources/${segment(this.resourceId)}/${suffix}`;
+  }
+  curation(role?: CurationRoleScope) {
+    if (this.config.protocol === "v1")
+      throw new GatewayError(422, "Curation requires the v2 resource protocol");
+    return boundCuration(
+      this.transport,
+      this.path("curation"),
+      () => {
+        if (!this.config.grants[this.resourceId]?.includes("write"))
+          throw new GatewayError(
+            403,
+            "Curation requires a resource write grant",
+          );
+      },
+      role,
+    );
   }
   sources() {
     return this.transport.request(sourcesSchema, "GET", this.path("sources"));

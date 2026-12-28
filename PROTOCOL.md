@@ -68,3 +68,16 @@ On first provisioning the host may include a JSON `display_name` of up to 255 ch
 Hindsight lists native valid entries ordered on updated_at, consuming timestamp ties before returning the keyset cursor; only rows with this native timestamp participate. Files exposes actual verbatim notes. Mem0 adapters currently advertise false and return an explicit unsupported response, while search and source reading remain available. Source archives are never substituted for inferred entries. Missing timestamps are empty, not fabricated. The catalog is a live view, not a transactional snapshot across pages; refresh after concurrent edits. Existing v1 and write/operation semantics are unchanged.
 
 Hindsight advertises `filter_fact_type` on supported connections. The optional `fact_type` parameter on entry-catalog and search accepts `world`, `experience`, or `observation`. Items can carry the native `fact_type`; providers that do not publish types omit it. An explicitly configured local Hindsight control plane can expose its mapped bank ID to a scoped capability reader. Host applications decide whether to present operator navigation.
+
+## Native curation for scoped Hindsight resources
+
+The optional top-level capability `native_curation` is advertised for an explicitly bound, local, verbatim Hindsight bank. A host can also submit an approved member scope on a derived resource. Scope is checked per request and is absent from ordinary discovery. Both paths require the original resource credential.
+
+Use `client.curation(roleScope?)` in the TypeScript SDK. Each method posts to `/v2/resources/{resource}/curation` using the client's fixed resource and optional `role_scope` with the exact namespace and member UUID.
+
+- `state()` requires read access and returns the native facts and observation links. Missing banks stay missing.
+- `prepare()` requires write access. The host explicitly requests initialization after validating first use.
+- `consolidate()` requires write access. A reply carries either final counters or a step, messages and response format. Only resume that step with the authorized model answer.
+- `invalidate(revisions)` requires write access and 1–100 exact source IDs, content versions and native fact IDs. The SDK checks that every requested fact has one matching receipt.
+
+Keep review policy, inference, provenance checks and recovery in the host. If the response is uncertain, inspect native state and the original ledger before deciding whether another mutation is safe.
