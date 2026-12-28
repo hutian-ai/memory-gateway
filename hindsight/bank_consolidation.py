@@ -1,0 +1,117 @@
+"""HTTP extension for Hindsight 1.4.1. Run on a single API worker.
+
+Only the explicitly bound bank may request manual consolidation. The caller
+answers native model requests on its paired device. No inference endpoint,
+device credentials or changed defaults are installed on the shared engine.
+"""
+import asyncio
+import hmac
+import os
+from copy import copy
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Header, HTTPException
+from hindsight_api.extensions.http import HttpExtension
+from hindsight_api.models import RequestContext
+from pydantic import BaseModel, ConfigDict
+
+
+class Step(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    step: UUID | None = None
+    answer: dict | None = None
+
+
+class ScopedConfig:
+    def __init__(self, base, bank):
+        self.base = base
+        self.bank = bank
+
+    def __getattr__(self, key):
+        return getattr(self.base, key)
+
+    async def resolve_full_config(self, bank_id, *args, **kwargs):
+        if bank_id != self.bank:
+            raise ValueError("wrong bank")
+        cfg = copy(await self.base.resolve_full_config(bank_id, *args, **kwargs))
+        cfg.enable_observations = True
+        cfg.consolidation_llm_parallelism = 1
+        cfg.consolidation_llm_batch_size = 4
+        return cfg
+
+
+class BankJob:
+    def __init__(self, memory, bank, key):
+        self.bank = bank
+        self.queue = asyncio.Queue()
+        self.pending = {}
+        self.task = asyncio.create_task(self.run(memory, key))
+
+    def with_config(self, config, *, bank_id, operation, **kwargs):
+        if bank_id != self.bank or operation not in {"consolidation", "consolidation_dedup"}:
+            raise ValueError("wrong scope")
+        return self
+
+    async def call(self, *, messages, response_format, skip_validation=False, **kwargs):
+        step = uuid4()
+        future = asyncio.get_running_loop().create_future()
+        self.pending[step] = future
+        try:
+            self.queue.put_nowait({"step": step, "messages": messages,
+                                   "format": response_format.model_json_schema()})
+            data = await asyncio.wait_for(future, 105)
+            parsed = data if skip_validation else response_format.model_validate(data)
+            return SimpleNamespace(content=parsed)
+        finally:
+            self.pending.pop(step, None)
+
+    async def run(self, memory, key):
+        # Only the two per-job dependencies are replaced. Native code owns
+        # locking, retrieval, observation edits, history and provenance.
+        try:
+            engine = copy(memory)
+            engine._config_resolver = ScopedConfig(memory._config_resolver, self.bank)
+            engine._consolidation_llm_config = self
+            async with asyncio.timeout(230):
+                result = await engine.run_consolidation(
+                    bank_id=self.bank, request_context=RequestContext(api_key=key))
+            self.queue.put_nowait({"result": result})
+        except Exception as exc:
+            self.queue.put_nowait({"error": type(exc).__name__})
+
+
+class BankConsolidation(HttpExtension):
+    def get_router(self, memory):
+        router = APIRouter()
+        bank = self.config.get("bank")
+        key = os.getenv("HINDSIGHT_API_TENANT_API_KEY")
+        current = None
+
+        @router.post("/consolidation/{bank_id}")
+        async def advance(bank_id: str, body: Step, authorization: str = Header(default="")):
+            nonlocal current
+            if not bank or bank_id != bank or not key or not hmac.compare_digest(
+                authorization.encode(), ("Bearer " + key).encode()
+            ):
+                raise HTTPException(403)
+            if body.step is None and body.answer is None:
+                if current and not current.task.done():
+                    raise HTTPException(409)
+                current = BankJob(memory, bank, key)
+            else:
+                reply = current.pending.get(body.step) if current else None
+                if reply is None or reply.done() or body.answer is None:
+                    raise HTTPException(409)
+                reply.set_result(body.answer)
+            job = current
+            try:
+                result = await asyncio.wait_for(job.queue.get(), 38)
+            except TimeoutError:
+                job.task.cancel()
+                raise HTTPException(504) from None
+            if "error" in result:
+                raise HTTPException(503, result["error"])
+            return result
+
+        return router

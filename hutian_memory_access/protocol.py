@@ -16,6 +16,7 @@ from uuid import UUID
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import curation
 from .policy import AccessDenied
 from .providers import PROVIDERS, HindsightProvider, Mem0Provider
 from .catalog import CatalogQuery, source_catalog
@@ -82,6 +83,8 @@ class Gateway:
     def capabilities(self, token, resource_id):
         _, resource, provider, kind = self.resource(token, resource_id, "read")
         native = {"local_control_plane_bank": resource.bank_id} if kind == "hindsight" and provider.local_control_plane else {}
+        if curation.enabled(resource_id, resource, provider, kind):
+            native["native_curation"] = True
         return {**native, "protocol_version": "memory-access/1", "resource_id": resource_id, "provider": kind, "capabilities": provider.capabilities}
 
     @staticmethod
@@ -254,6 +257,7 @@ class Gateway:
 
 def mount_protocol(app, mcp, store, token_dependency, mcp_token):
     gateway = Gateway(store)
+    curation.mount_curation(app, gateway, token_dependency)
 
     @app.get("/v2/resources")
     async def resources(raw_token: str = Depends(token_dependency)):
