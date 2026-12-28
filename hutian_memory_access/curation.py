@@ -20,10 +20,26 @@ class Revision(BaseModel):
     version: str = Field(pattern="^[0-9a-f]{64}$")
 
 
+class RoleScope(BaseModel):
+    """Verify the exact role key under an operator-approved namespace."""
+    model_config = ConfigDict(extra="forbid")
+    namespace: str = Field(min_length=1, max_length=1024)
+    id: UUID
+
+    def allows(self, bank: str) -> bool:
+        approved = os.getenv("HUTIAN_CURATION_ROLE_NAMESPACES", "").split(",")
+        if hashlib.sha256(self.namespace.encode()).hexdigest() not in approved:
+            return False
+        value = [self.namespace, {"kind": "role", "id": str(self.id)}]
+        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        return bank == "hw-" + hashlib.sha256(raw.encode()).hexdigest()[:40]
+
+
 class Curation(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["state", "consolidate", "invalidate"]
+    action: Literal["prepare", "state", "consolidate", "invalidate"]
     revisions: list[Revision] = Field(default_factory=list, max_length=100)
+    role_scope: RoleScope | None = None
     step: UUID | None = None
     answer: dict | None = None
 
@@ -53,10 +69,15 @@ def _bindings():
     return selected
 
 
-def enabled(resource_id, resource, provider, kind):
+def enabled(resource_id, resource, provider, kind, scope=None):
+    bindings = _bindings()
+    explicit = bindings.get(resource_id) == resource.bank_id
+    derived = (scope is not None and resource_id == resource.bank_id
+               and resource_id not in bindings and resource_id not in bindings.values()
+               and scope.allows(resource_id))
     return (kind == "hindsight" and provider.local_control_plane
             and provider.capabilities["write_modes"] == ["verbatim"]
-            and bool(resource.bank_id) and _bindings().get(resource_id) == resource.bank_id)
+            and bool(resource.bank_id) and (explicit or derived))
 
 
 async def state(provider, bank, resource_id):
@@ -93,11 +114,16 @@ async def state(provider, bank, resource_id):
 
 
 async def curate(provider, bank, resource_id, request):
+    if request.action == "prepare":
+        # Only a scoped writer may initialize an empty bank. A state read
+        # must never create resources or reinterpret a missing bank as empty.
+        await provider.before_write(bank)
+        return {"ready": True}
     if request.action == "consolidate":
         if len(json.dumps(request.answer)) > 65536:
             raise AccessDenied(422, "Oversized inference response")
         return await provider.request("POST", "/ext/consolidation/" + quote(bank, safe=""),
-                                      request.model_dump(mode="json", include={"step", "answer"}))
+                                      request.model_dump(mode="json", include={"step", "answer", "role_scope"}, exclude_none=True))
     snapshot = await state(provider, bank, resource_id)
     if request.action == "state":
         return snapshot
@@ -119,7 +145,7 @@ def mount_curation(app, gateway, token_dependency):
     async def native(resource_id: str, value: Curation, raw_token: str = Depends(token_dependency)):
         permission = "read" if value.action == "state" else "write"
         _, resource, provider, kind = gateway.resource(raw_token, resource_id, permission)
-        if not enabled(resource_id, resource, provider, kind):
+        if not enabled(resource_id, resource, provider, kind, value.role_scope):
             raise AccessDenied(403, "Curation unavailable")
         async with gateway.locks.setdefault(resource_id, asyncio.Lock()):
             return await gateway.backend(curate(provider, resource.bank_id, resource_id, value))

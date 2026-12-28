@@ -5,6 +5,7 @@ answers native model requests on its paired device. No inference endpoint,
 device credentials or changed defaults are installed on the shared engine.
 """
 import asyncio
+import hashlib
 import hmac
 import json
 import os
@@ -15,11 +16,27 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Header, HTTPException
 from hindsight_api.extensions.http import HttpExtension
 from hindsight_api.models import RequestContext
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class RoleScope(BaseModel):
+    """Verify the exact role key under an operator-approved namespace."""
+    model_config = ConfigDict(extra="forbid")
+    namespace: str = Field(min_length=1, max_length=1024)
+    id: UUID
+
+    def allows(self, bank: str) -> bool:
+        approved = os.getenv("HUTIAN_CURATION_ROLE_NAMESPACES", "").split(",")
+        if hashlib.sha256(self.namespace.encode()).hexdigest() not in approved:
+            return False
+        value = [self.namespace, {"kind": "role", "id": str(self.id)}]
+        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        return bank == "hw-" + hashlib.sha256(raw.encode()).hexdigest()[:40]
 
 
 class Step(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    role_scope: RoleScope | None = None
     step: UUID | None = None
     answer: dict | None = None
 
@@ -100,9 +117,11 @@ class BankConsolidation(HttpExtension):
 
         @router.post("/consolidation/{bank_id}")
         async def advance(bank_id: str, body: Step, authorization: str = Header(default="")):
-            if bank_id not in banks or not key or not hmac.compare_digest(
+            if not key or not hmac.compare_digest(
                 authorization.encode(), ("Bearer " + key).encode()
             ):
+                raise HTTPException(403)
+            if bank_id not in banks and not (body.role_scope and body.role_scope.allows(bank_id)):
                 raise HTTPException(403)
             current = jobs.get(bank_id)
             if body.step is None and body.answer is None:
