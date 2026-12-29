@@ -104,8 +104,6 @@ class Gateway:
         credential, resource, provider, kind = self.resource(token, resource_id, "write")
         if value.evidence_status == "confirmed":
             self.store.authorize(token, resource_id, "confirm")
-        if value.mode not in provider.capabilities["write_modes"]:
-            raise AccessDenied(422, "Requested write semantics are not supported by this resource")
         payload = value.model_dump(mode="json")
         payload["metadata"] = {"source_uri": value.source_uri, "source_version": value.source_version,
             "content_sha256": hashlib.sha256(value.content.encode()).hexdigest(), "submitted_by": credential.id,
@@ -117,6 +115,10 @@ class Gateway:
                 if old["fingerprint"] != fingerprint:
                     raise AccessDenied(409, "Operation id already belongs to different input")
                 return await self.operation(token, resource_id, str(value.operation_id))
+            # Identical retries above only observe the original operation. Apply
+            # today's write policy to new submissions, even with an old token.
+            if value.mode not in provider.capabilities["write_modes"]:
+                raise AccessDenied(422, "Requested write semantics are not supported by this resource")
             active = db.execute("SELECT id FROM operations WHERE resource=? AND status NOT IN ('completed','failed')", (resource_id,)).fetchall()
         for row in active:
             original = await self.operation(token, resource_id, row["id"])
@@ -340,3 +342,5 @@ def mount_protocol(app, mcp, store, token_dependency, mcp_token):
     async def memory_delete_source(resource_id: str, source_id: str) -> dict:
         """Explicitly delete within the backend's declared deletion scope."""
         return await gateway.delete(mcp_token(), resource_id, source_id)
+
+    return gateway

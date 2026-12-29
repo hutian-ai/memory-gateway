@@ -37,6 +37,12 @@ class HindsightProvider(HTTPProvider):
     def __init__(self, config):
         super().__init__(config)
         self.local_control_plane = config.get("hutian_local_control_plane") is True
+        mode = config.get("write_mode", "infer")
+        if mode not in ("infer", "verbatim"):
+            raise AccessDenied(503, "Unsupported Hindsight write configuration")
+        if mode == "verbatim":
+            # An operator may run more than one Hindsight connection in this process.
+            self.capabilities = {**self.capabilities, "write_modes": [mode], "manual_write_mode": mode}
 
     capabilities = {"write_modes": ["infer"], "search": True, "read_source": "native", "delete_source": "source_and_derivatives", "operations": "native", "reflect": False, "browse_entries": True, "filter_fact_type": True}
 
@@ -72,6 +78,20 @@ class HindsightProvider(HTTPProvider):
             raw = await self.request("GET", self.bank(namespace) + f"/operations?status={status}&limit=1", missing=True)
             if raw and raw.get("operations"):
                 raise AccessDenied(409, "Backend resource still has work in progress")
+        if self.capabilities.get("manual_write_mode") == "verbatim":
+            # Hindsight's own "verbatim" extraction mode still calls an LLM.
+            # Check the effective bank settings before sending any source text.
+            bank = self.bank(namespace)
+            settings = await self.request("GET", bank + "/config", missing=True)
+            if settings is None:
+                # A new bank has no resolved configuration until it exists.
+                await self.request("PUT", bank, {})
+                settings = await self.request("GET", bank + "/config")
+            config = settings.get("config") or {}
+            if (settings.get("bank_id") != namespace or config.get("retain_extraction_mode") != "chunks"
+                    or config.get("enable_observations") is not False or config.get("retain_default_strategy")
+                    or config.get("store_document_text") is not True):
+                raise AccessDenied(422, "Hindsight raw storage is not confirmed for this resource")
 
     async def write(self, namespace, data):
         return await self.request("POST", self.bank(namespace) + "/memories", {"items": [{"document_id": data["source_id"], "content": data["content"], "metadata": data["metadata"]}], "async": True, "operation_id": data["operation_id"]})

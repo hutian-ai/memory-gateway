@@ -181,6 +181,11 @@ async def submit_locked(raw_token: str, resource_id: str, data: Submission):
         return {"operation_id": operation_id, "status": original["status"], "reused": True,
                 "submission_sent": False,
                 "message": "Existing operation returned; no write was sent. Read its source to verify the result."}
+    # A legacy submission cannot opt into raw storage. Existing receipts above
+    # remain observable after an operator disables inference.
+    provider, _ = gateway.connection(resource)
+    if "infer" not in provider.capabilities["write_modes"]:
+        raise AccessDenied(422, "Use /v2 to select a supported memory write mode")
     await require_idle(prefix)
     result = await upstream("POST", prefix + "/memories", {
         "items": [{"document_id": data.document_id, "content": data.content,
@@ -310,7 +315,7 @@ async def get_operation(resource_id: str, operation_id: UUID) -> dict:
 
 
 from .protocol import mount_protocol
-mount_protocol(app, mcp, store, token, mcp_token)
+gateway = mount_protocol(app, mcp, store, token, mcp_token)
 app.mount("/mcp", mcp.streamable_http_app())
 
 # Separate, opt-in host administration; ordinary resource tokens do not authorize it.
